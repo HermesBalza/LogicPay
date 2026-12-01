@@ -28186,7 +28186,8 @@ function App() {
 
                             modalSemanaData.forEach(row => {
                                 const empId = `${String(row.nombre).trim().toLowerCase()}_${String(row.codigo).replace(/^'+/, '').trim()}`;
-                                const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
+                                const cargoId = `${empId}_${String(row.cargo || '').trim().toLowerCase()}`;
+                                const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
                                 const employeeInfo = employees.find(e =>
                                     String(e.codigo_empleado).trim() === String(row.codigo).replace(/^'+/, '').trim() &&
                                     String(e.nombre).trim().toLowerCase() === String(row.nombre).trim().toLowerCase()
@@ -28316,8 +28317,9 @@ function App() {
                                         totalHours += hDec;
 
                                         const empId = `${String(row.nombre).trim().toLowerCase()}_${String(row.codigo).replace(/^'+/, '').trim()}`;
-                                        const kbsRow = (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
-                                        const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
+                                        const cargoId = `${empId}_${String(row.cargo || '').trim().toLowerCase()}`;
+                                        const kbsRow = (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
+                                        const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
 
                                         const employeeInfo = employees.find(e =>
                                             String(e.codigo_empleado).trim() === String(row.codigo).replace(/^'+/, '').trim() &&
@@ -28494,8 +28496,9 @@ function App() {
                                                                 });
                                                             } else {
                                                                 const empId = `${String(row.nombre).trim().toLowerCase()}_${String(row.codigo).replace(/^'+/, '').trim()}`;
-                                                                const kbsRow = (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
-                                                                const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
+                                                                const cargoId = `${empId}_${String(row.cargo || '').trim().toLowerCase()}`;
+                                                                const kbsRow = (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
+                                                                const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
                                                                 const hDec = hhmmToDecimal(row.total.final);
                                                                 const kbsRate = kbsRow ? (kbsRow.rate || 0) : (employeeInfo?.rateKBS || 0);
                                                                 const kbsTotal = (kbsRow && !showSplit) ? (parseFloat(String(kbsRow.total || 0).replace(/[^0-9.]/g, '')) || 0) : (hDec * kbsRate);
