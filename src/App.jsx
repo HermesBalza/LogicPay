@@ -501,6 +501,134 @@ const getFullDateForDay = (baseDate, offset) => {
     return `${mm}/${dd}/${yyyy}`;
 };
 
+// ─── REGLA EXCLUSIVA: MARÍA CHUN (2485) · UNITED PARCEL SERVICE TNCHA ───
+// Desde el 20/11/2026, las primeras 8 horas de cada día se pagan como Supervisor
+// (LGM $18 / KBS $25) y el excedente como Janitorial (LGM $15 / KBS $22).
+// Se activa únicamente cuando coinciden nombre y código: "Maria Chun" + "2485".
+// No aplica a ningún otro empleado, tienda, cargo ni código.
+const MARIA_CHUN_RULE = {
+    nombre: 'maria chun',
+    codigo: '2485',
+    vigenciaDesde: '11/20/2026',
+    horasSupervisor: 8,
+    supervisor: { cargo: 'Supervisor', lgm: 18, kbs: 25 },
+    janitorial: { cargo: 'Janitorial', lgm: 15, kbs: 22 }
+};
+
+const normalizarNombreEmpleado = (nombre) =>
+    String(nombre || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+
+const esMariaChun = (row) => {
+    if (!row) return false;
+    if (normalizarNombreEmpleado(row.nombre) !== MARIA_CHUN_RULE.nombre) return false;
+    return String(row.codigo || '').replace(/^'+/, '').trim() === MARIA_CHUN_RULE.codigo;
+};
+
+const getRatesMariaChun = (row) => {
+    if (!esMariaChun(row)) return null;
+    const cargo = String(row.cargo || '').trim().toLowerCase();
+    if (cargo === MARIA_CHUN_RULE.supervisor.cargo.toLowerCase()) {
+        return { lgm: MARIA_CHUN_RULE.supervisor.lgm, kbs: MARIA_CHUN_RULE.supervisor.kbs };
+    }
+    if (cargo === MARIA_CHUN_RULE.janitorial.cargo.toLowerCase()) {
+        return { lgm: MARIA_CHUN_RULE.janitorial.lgm, kbs: MARIA_CHUN_RULE.janitorial.kbs };
+    }
+    return null;
+};
+
+const fechaDiaMayorOIgual = (fechaDia, fechaLimite) => {
+    const parse = (s) => {
+        const [m, d, y] = String(s || '').split('/').map(Number);
+        if (!m || !d || !y) return null;
+        const dt = new Date(y, m - 1, d);
+        return isNaN(dt.getTime()) ? null : dt;
+    };
+    const a = parse(fechaDia);
+    const b = parse(fechaLimite);
+    return !!a && !!b && a >= b;
+};
+
+const aplicarReglaMariaChun = (rows, fechaDesde) => {
+    const lista = Array.isArray(rows) ? rows : [];
+    if (!fechaDesde) return lista;
+
+    const filasMaria = lista.filter(r => esMariaChun(r));
+    if (filasMaria.length === 0) return lista;
+    if (filasMaria.length >= 2) return lista; // ya está dividida: no duplicar
+
+    const days = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+    const fechas = days.map((_, i) => getFullDateForDay(fechaDesde, i));
+    if (!fechas.some(f => fechaDiaMayorOIgual(f, MARIA_CHUN_RULE.vigenciaDesde))) return lista;
+
+    const toNum = (v) => {
+        if (v === 'X' || v === null || v === undefined || v === '') return 0;
+        if (typeof v === 'number') return v;
+        const s = String(v).trim();
+        if (s.includes(':')) { const [h, m] = s.split(':').map(Number); return h + (m || 0) / 60; }
+        return parseFloat(s) || 0;
+    };
+    const round2 = (n) => Math.round(n * 100) / 100;
+
+    const base = filasMaria[0];
+    const baseIdx = lista.indexOf(base);
+    const filaJanitorial = { ...base, cargo: MARIA_CHUN_RULE.janitorial.cargo };
+    const filaSupervisor = { ...base, cargo: MARIA_CHUN_RULE.supervisor.cargo };
+    delete filaJanitorial.cargo_por_dia;
+    delete filaSupervisor.cargo_por_dia;
+
+    let janFinal = 0, supFinal = 0;
+    let janSup = 0, supSup = 0;
+    let janBio = 0, supBio = 0;
+    const bioEsX = base.total?.bio === 'X';
+    const supEsXTotal = base.total?.sup === 'X';
+
+    days.forEach((day, i) => {
+        const aplica = fechaDiaMayorOIgual(fechas[i], MARIA_CHUN_RULE.vigenciaDesde);
+        const finalHrs = toNum(base[day]?.final);
+        const supHrs = aplica ? Math.min(finalHrs, MARIA_CHUN_RULE.horasSupervisor) : 0;
+        const janHrs = Math.max(finalHrs - supHrs, 0);
+
+        const supSrc = toNum(base[day]?.sup);
+        const bioSrc = toNum(base[day]?.bio);
+        const supSupDia = aplica ? Math.min(supSrc, MARIA_CHUN_RULE.horasSupervisor) : 0;
+        const supBioDia = aplica ? Math.min(bioSrc, MARIA_CHUN_RULE.horasSupervisor) : 0;
+        const supEsX = base[day]?.sup === 'X';
+        const bioEsXDia = base[day]?.bio === 'X';
+
+        filaJanitorial[day] = {
+            ...base[day],
+            sup: supEsX ? 'X' : round2(Math.max(supSrc - supSupDia, 0)),
+            bio: bioEsXDia ? 'X' : round2(Math.max(bioSrc - supBioDia, 0)),
+            final: String(round2(janHrs))
+        };
+        filaSupervisor[day] = {
+            ...base[day],
+            sup: supEsX ? 'X' : round2(supSupDia),
+            bio: bioEsXDia ? 'X' : round2(supBioDia),
+            final: String(round2(supHrs))
+        };
+
+        janFinal += janHrs; supFinal += supHrs;
+        janSup += Math.max(supSrc - supSupDia, 0); supSup += supSupDia;
+        if (!bioEsXDia) {
+            janBio += Math.max(bioSrc - supBioDia, 0);
+            supBio += supBioDia;
+        }
+    });
+
+    filaJanitorial.total = { sup: supEsXTotal ? 'X' : round2(janSup), bio: bioEsX ? 'X' : round2(janBio), final: String(round2(janFinal)) };
+    filaSupervisor.total = { sup: supEsXTotal ? 'X' : round2(supSup), bio: bioEsX ? 'X' : round2(supBio), final: String(round2(supFinal)) };
+
+    const resultado = [...lista];
+    resultado.splice(baseIdx, 1, filaJanitorial, filaSupervisor);
+    return resultado;
+};
+
 const handleNativeDateChange = (e, setter) => {
     const dateVal = e.target.value; // yyyy-mm-dd
     if (!dateVal) return;
@@ -9634,7 +9762,8 @@ const computeVWHReportRows = ({ reportData, payrollStore, employees, start, end,
                 for (let i = 0; i <= endIdx; i++) empTotal += hhmmToDecimal(emp[days[i]]?.final || 0);
             }
             total += empTotal;
-            rows.push({ nombre: emp.nombre, codigo: String(emp.codigo || '').replace(/^'+/, '').trim(), cargo: emp.cargo, horas: empTotal, rate: employeeInfo?.rateKBS || 0 });
+            const ratesMaria = getRatesMariaChun(emp);
+            rows.push({ nombre: emp.nombre, codigo: String(emp.codigo || '').replace(/^'+/, '').trim(), cargo: emp.cargo, horas: empTotal, rate: ratesMaria ? ratesMaria.kbs : (employeeInfo?.rateKBS || 0) });
         }
     });
 
@@ -24838,6 +24967,8 @@ function App() {
                     cargo_por_dia: r.cargo_por_dia
                 })));
             }
+            // Regla exclusiva María Chun (2485): separa Supervisor/Janitorial desde el 20/11/2026.
+            finalSemanaRows = aplicarReglaMariaChun(finalSemanaRows, fechaDesde);
             setSemanaTableData(finalSemanaRows);
             setPayrollResults([]);
             setPayrollProgress(supervisorJson.length);
@@ -25111,8 +25242,9 @@ function App() {
                     e.nombre.toString().trim().toLowerCase() === emp.nombre.toString().trim().toLowerCase()
                 );
 
-                const rateLSG = employeeInfo?.rateLGM || 0;
-                const rateKBS = employeeInfo?.rateKBS || 0;
+                const ratesMaria = getRatesMariaChun(emp);
+                const rateLSG = ratesMaria ? ratesMaria.lgm : (employeeInfo?.rateLGM || 0);
+                const rateKBS = ratesMaria ? ratesMaria.kbs : (employeeInfo?.rateKBS || 0);
 
                 const getRateForDay = (day, rateType) => {
                     if (emp.cargo_por_dia && emp.cargo_por_dia[day] && emp.cargo_por_dia[day].cargo !== emp.cargo) {
@@ -25311,8 +25443,9 @@ function App() {
                         e.nombre.toString().trim().toLowerCase() === emp.nombre.toString().trim().toLowerCase()
                     );
 
-                    const rateLSG = employeeInfo?.rateLGM || 0;
-                    const rateKBS = employeeInfo?.rateKBS || 0;
+                    const ratesMaria = getRatesMariaChun(emp);
+                    const rateLSG = ratesMaria ? ratesMaria.lgm : (employeeInfo?.rateLGM || 0);
+                    const rateKBS = ratesMaria ? ratesMaria.kbs : (employeeInfo?.rateKBS || 0);
 
                     const getRateForDay = (day, rateType) => {
                         if (emp.cargo_por_dia && emp.cargo_por_dia[day] && emp.cargo_por_dia[day].cargo !== emp.cargo) {
@@ -25701,7 +25834,7 @@ function App() {
                         return prev.map((emp, idx) => {
                             const aiRow = aiData.rows.find(r => r.nombre.toString().trim() === emp.codigo.toString().trim());
                             if (idx % 5 === 0) setPayrollProgress(idx);
-                            if (aiRow) {
+                            if (aiRow && !esMariaChun(emp)) {
                                 return {
                                     ...emp,
                                     domingo: { ...emp.domingo, bio: aiRow.domingo },
@@ -25717,7 +25850,7 @@ function App() {
                             return emp;
                         });
                     }
-                    return aiData.rows.map(aiRow => {
+                    const filasBiometricas = aiData.rows.map(aiRow => {
                         const empInfo = employees.find(e =>
                             String(e.codigo_empleado).trim() === aiRow.nombre.toString().trim() &&
                             String(e.tienda || '').trim().toLowerCase() === String(payrollStore).trim().toLowerCase()
@@ -25740,6 +25873,7 @@ function App() {
                             auditSource: 'bio'
                         };
                     });
+                    return aplicarReglaMariaChun(filasBiometricas, fechaDesde);
                 });
 
                 setPayrollProgress(semanaTableData.length);
@@ -28211,7 +28345,8 @@ function App() {
                                 });
 
                                 if (!hasCargoMixtoExcel) {
-                                    const lgmRate = lgmRow ? (lgmRow.rate || 0) : (employeeInfo?.rateLGM || 0);
+                                    const ratesMaria = getRatesMariaChun(row);
+                                    const lgmRate = lgmRow ? (lgmRow.rate || 0) : (ratesMaria ? ratesMaria.lgm : (employeeInfo?.rateLGM || 0));
                                     lgmTotalCalc = totalHrs * lgmRate;
                                     rowData.push(totalHrs, formatCurrency(lgmRate), formatCurrency(lgmTotalCalc));
                                     rows.push(rowData);
@@ -28343,9 +28478,10 @@ function App() {
                                                 lgmTotal += hrs * getRateForDay(day, 'lgm');
                                             });
                                         } else {
-                                            const kbsRate = kbsRow ? (kbsRow.rate || 0) : (employeeInfo?.rateKBS || 0);
+                                            const ratesMaria = getRatesMariaChun(row);
+                                            const kbsRate = kbsRow ? (kbsRow.rate || 0) : (ratesMaria ? ratesMaria.kbs : (employeeInfo?.rateKBS || 0));
                                             kbsTotal = (kbsRow && !showSplit) ? (parseFloat(String(kbsRow.total || 0).replace(/[^0-9.]/g, '')) || 0) : (hDec * kbsRate);
-                                            const lgmRate = lgmRow ? (lgmRow.rate || 0) : (employeeInfo?.rateLGM || 0);
+                                            const lgmRate = lgmRow ? (lgmRow.rate || 0) : (ratesMaria ? ratesMaria.lgm : (employeeInfo?.rateLGM || 0));
                                             lgmTotal = (lgmRow && !showSplit) ? (parseFloat(String(lgmRow.total || 0).replace(/[^0-9.]/g, '')) || 0) : (hDec * lgmRate);
                                         }
 
@@ -28500,9 +28636,10 @@ function App() {
                                                                 const kbsRow = (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalKbsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
                                                                 const lgmRow = (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId) || (modalEarningsData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).replace(/^'+/, '').trim()}` === empId);
                                                                 const hDec = hhmmToDecimal(row.total.final);
-                                                                const kbsRate = kbsRow ? (kbsRow.rate || 0) : (employeeInfo?.rateKBS || 0);
+                                                                const ratesMaria = getRatesMariaChun(row);
+                                                                const kbsRate = kbsRow ? (kbsRow.rate || 0) : (ratesMaria ? ratesMaria.kbs : (employeeInfo?.rateKBS || 0));
                                                                 const kbsTotal = (kbsRow && !showSplit) ? (parseFloat(String(kbsRow.total || 0).replace(/[^0-9.]/g, '')) || 0) : (hDec * kbsRate);
-                                                                const lgmRate = lgmRow ? (lgmRow.rate || 0) : (employeeInfo?.rateLGM || 0);
+                                                                const lgmRate = lgmRow ? (lgmRow.rate || 0) : (ratesMaria ? ratesMaria.lgm : (employeeInfo?.rateLGM || 0));
                                                                 const lgmTotal = (lgmRow && !showSplit) ? (parseFloat(String(lgmRow.total || 0).replace(/[^0-9.]/g, '')) || 0) : (hDec * lgmRate);
                                                                 displayRows.push({
                                                                     nombre: row.nombre,
