@@ -13623,6 +13623,8 @@ const psCargarLogo = async () => {
 // Construye el objeto empleado con la misma forma que consumía la plantilla original.
 // usarFallbackPe=true replica el cálculo residual de Proyectos Especiales del Consolidado Global.
 const buildPayStubEmployee = (emp, usarFallbackPe = false) => {
+    const codigoRecibo = emp.id ? String(emp.id).split('_').pop() : emp.codigo;
+    const esMariaChunRecibo = esMariaChun({ nombre: emp.nombre, codigo: codigoRecibo });
     // El pago de servicios realizado se integra a la línea de horas de su semana
     // (una sola línea "Professional Services - Week N" con el monto combinado).
     const pagoServicios = Number(emp.pagoServicios) || 0;
@@ -13646,9 +13648,13 @@ const buildPayStubEmployee = (emp, usarFallbackPe = false) => {
         codigo: emp.id ? String(emp.id).split('_')[1] : emp.codigo,
         stubId: emp.id || emp.stubId,
         hoursW1: emp.semana1,
-        earningsW1: (parseFloat(emp.semana1) || 0) * (parseFloat(emp.rate) || 0) + servicioW1,
+        earningsW1: (esMariaChunRecibo && emp.pagoHorasW1 !== undefined)
+            ? Number(emp.pagoHorasW1)
+            : ((parseFloat(emp.semana1) || 0) * (parseFloat(emp.rate) || 0) + servicioW1),
         hoursW2: emp.semana2,
-        earningsW2: (parseFloat(emp.semana2) || 0) * (parseFloat(emp.rate) || 0) + servicioW2,
+        earningsW2: (esMariaChunRecibo && emp.pagoHorasW2 !== undefined)
+            ? Number(emp.pagoHorasW2)
+            : ((parseFloat(emp.semana2) || 0) * (parseFloat(emp.rate) || 0) + servicioW2),
         peEarnings: emp.peEarnings || (usarFallbackPe
             ? (emp.totalPay - ((Number(emp.semana1) + Number(emp.semana2)) * emp.rate) - (Number(emp.csgEarnings) || 0) - (Number(emp.adminEarnings) || 0) - pagoServicios)
             : 0),
@@ -14261,7 +14267,9 @@ const BiweeklyPayrollManagementView = ({ period, nominaHistoryData, nominaDetail
                         pe: row.pe || 0,
                         peEarnings: row.pe_earnings !== undefined ? row.pe_earnings : 0,
                         rate: row.rate !== undefined ? row.rate : (dbEmp ? (dbEmp.rateLGM || 0) : 0),
-                        pagoHoras: row.pago_horas !== undefined ? (Number(row.pago_horas) || 0) : undefined,
+                        pagoHoras: esMariaChun({ nombre: row.empleado, codigo: row.id })
+                            ? Math.max((Number(row.total_lgm) || 0) - (Number(row.pe_earnings) || 0) - (Number(row.servicio_pago) || 0), 0)
+                            : (row.pago_horas !== undefined ? (Number(row.pago_horas) || 0) : undefined),
                         pagoServicios: Number(row.servicio_pago) || 0,
                         servicios1: Number(row.servicios_w1) || 0,
                         servicios2: Number(row.servicios_w2) || 0,
@@ -14412,12 +14420,20 @@ const BiweeklyPayrollManagementView = ({ period, nominaHistoryData, nominaDetail
                         empStoreMap[empId].add(storeName);
 
                         if (!empDataMap[empId]) empDataMap[empId] = { w1: [], w2: [] };
+                        const esMariaFila = esMariaChun(emp);
+                        const cargoId = `${empId}_${String(emp.cargo || '').trim().toLowerCase()}`;
+                        const earningsMaria = esMariaFila
+                            ? (data.earningsTableData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).trim()}_${String(e.cargo || '').trim().toLowerCase()}` === cargoId)
+                            : null;
+                        const kbsMaria = esMariaFila
+                            ? (data.kbsBillingTableData || []).find(k => `${String(k.nombre).trim().toLowerCase()}_${String(k.codigo).trim()}_${String(k.cargo || '').trim().toLowerCase()}` === cargoId)
+                            : null;
                         empDataMap[empId][weekKey].push({
                             store: storeName,
                             empData: emp,
                             isService: esServicio,
-                            earnings: (data.earningsTableData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).trim()}` === empId),
-                            kbs: (data.kbsBillingTableData || []).find(k => `${String(k.nombre).trim().toLowerCase()}_${String(k.codigo).trim()}` === empId)
+                            earnings: earningsMaria || (data.earningsTableData || []).find(e => `${String(e.nombre).trim().toLowerCase()}_${String(e.codigo).trim()}` === empId),
+                            kbs: kbsMaria || (data.kbsBillingTableData || []).find(k => `${String(k.nombre).trim().toLowerCase()}_${String(k.codigo).trim()}` === empId)
                         });
                     });
                 } catch (e) { }
@@ -14685,6 +14701,14 @@ const BiweeklyPayrollManagementView = ({ period, nominaHistoryData, nominaDetail
                 cargo = 'Externo/PE';
             }
 
+            const esMariaPeriodo = esMariaChun({ nombre: finalNombre, codigo: firstEntry?.empData?.codigo });
+            const pagoHorasReal = [...regW1, ...regW2].reduce((s, e) => s + moneyOf(e), 0);
+            const kbsHorasReal = [...regW1, ...regW2].reduce((s, e) => s + kbsOf(e), 0);
+            const pagoHorasW1Real = regW1.reduce((s, e) => s + moneyOf(e), 0);
+            const pagoHorasW2Real = regW2.reduce((s, e) => s + moneyOf(e), 0);
+            const rateEfectivoMaria = esMariaPeriodo && horasRegularesTotales > 0 ? pagoHorasReal / horasRegularesTotales : 0;
+            const rateKbsEfectivoMaria = esMariaPeriodo && horasRegularesTotales > 0 ? kbsHorasReal / horasRegularesTotales : 0;
+
             const dbEmp = employees.find(e => String(e.nombre).trim().toLowerCase() === finalNombre.trim().toLowerCase());
             const fullAddress = dbEmp ? `${dbEmp.address_1}, ${dbEmp.city}, ${dbEmp.state} ${dbEmp.zip}` : '';
             if (!rate && dbEmp) rate = Number(dbEmp.rateLGM) || 0;
@@ -14717,7 +14741,7 @@ const BiweeklyPayrollManagementView = ({ period, nominaHistoryData, nominaDetail
                 semana2: totalHoursW2 || null,
                 pe: peTotalHours,
                 peEarnings: peTotalEarnings,
-                rate: rate,
+                rate: esMariaPeriodo ? rateEfectivoMaria : rate,
                 cargo: (serviciosW1 + serviciosW2) > 0 ? 'Servicio' : cargo,
                 address: fullAddress,
                 comments: savedCommentsMap[finalNombre.trim().toLowerCase()] || notaAuto || (isConsolidatedView || isNominaCompleta ? Array.from(empStoreMap[id] || []).join('\n').toUpperCase() : ''),
@@ -14727,7 +14751,11 @@ const BiweeklyPayrollManagementView = ({ period, nominaHistoryData, nominaDetail
                 servicios1: serviciosW1,
                 servicios2: serviciosW2,
                 kbsServicios,
-                pagoHoras: horasRegularesTotales > 0 ? horasRegularesTotales * rate : undefined
+                pagoHoras: esMariaPeriodo ? pagoHorasReal : (horasRegularesTotales > 0 ? horasRegularesTotales * rate : undefined),
+                kbsHoras: esMariaPeriodo ? kbsHorasReal : undefined,
+                pagoHorasW1: esMariaPeriodo ? pagoHorasW1Real : undefined,
+                pagoHorasW2: esMariaPeriodo ? pagoHorasW2Real : undefined,
+                rateKbsEfectivo: esMariaPeriodo ? rateKbsEfectivoMaria : undefined
             };
         });
 
@@ -24102,7 +24130,12 @@ function App() {
                 const dbEmp = employees.find(e => String(e.nombre).trim().toLowerCase() === String(emp.nombre).trim().toLowerCase());
                 const isSup = isSalariedSupervisor(emp);
                 const totalHrs = isSup ? 0 : Number(emp.semana1 || 0) + Number(emp.semana2 || 0) + Number(emp.pe || 0);
-                const baseEarnings = isSup ? (Number(emp.sueldoFijo) || 0) : (Number(emp.semana1 || 0) + Number(emp.semana2 || 0)) * Number(emp.rate || 0);
+                const esMariaPeriodo = esMariaChun({ nombre: emp.nombre, codigo: String(emp.id || '').split('_').pop() });
+                const baseEarnings = isSup
+                    ? (Number(emp.sueldoFijo) || 0)
+                    : (esMariaPeriodo && emp.pagoHoras !== undefined && emp.pagoHoras !== null
+                        ? Number(emp.pagoHoras)
+                        : (Number(emp.semana1 || 0) + Number(emp.semana2 || 0)) * Number(emp.rate || 0));
                 const pagoServiciosRow = isServiceStore ? 0 : (Number(emp.pagoServicios) || 0);
                 const totalLGM = baseEarnings + (emp.peEarnings || 0) + pagoServiciosRow;
 
@@ -24111,7 +24144,9 @@ function App() {
                 if (!isSup) {
                     if (dbEmp) {
                         // Fuente única de verdad: Rate Personal KBS del Empleado
-                        totalKBS = (Number(emp.semana1 || 0) + Number(emp.semana2 || 0)) * rateKBS;
+                        totalKBS = (esMariaPeriodo && emp.kbsHoras !== undefined)
+                            ? Number(emp.kbsHoras)
+                            : (Number(emp.semana1 || 0) + Number(emp.semana2 || 0)) * rateKBS;
                         // Sumar KBS de Proyectos Especiales (ya usan rate personal por fila)
                         (specialProjectsData || []).forEach(project => {
                             if (project.status === 'registered') {
@@ -24146,7 +24181,7 @@ function App() {
                     Margen: totalKBS - totalLGM,
                     Comentarios: emp.comments || '',
                     Rate_LGM: emp.rate || 0,
-                    Rate_KBS: rateKBS,
+                    Rate_KBS: esMariaPeriodo && emp.rateKbsEfectivo !== undefined ? emp.rateKbsEfectivo : rateKBS,
                     Servicios: isServiceStore ? (Number(emp.semana1 || 0) + Number(emp.semana2 || 0)) : 0,
                     ...(isServiceStore
                         ? { Service_Mode: true, Es_Mixto: false, Pago_Horas: 0, Servicios_W1: Number(emp.semana1 || 0), Servicios_W2: Number(emp.semana2 || 0), Servicio_Pago: baseEarnings }
