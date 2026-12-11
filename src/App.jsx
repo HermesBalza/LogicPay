@@ -20246,39 +20246,66 @@ const AdminPayrollView = ({
 
     // Cargar empleados automáticamente al cambiar el período
     useEffect(() => {
-        if (selectedPeriod) {
-            // Verificar si hay borrador guardado para este período
-            if (adminPayrollDraft && adminPayrollDraft.periodo === selectedPeriod && Array.isArray(adminPayrollDraft.rows)) {
-                setPayrollRows(adminPayrollDraft.rows);
-                return;
-            }
-            // Si no hay borrador, crear filas desde adminEmployees
-            const activeEmps = adminEmployees.filter(e => e.activo);
-            const rows = activeEmps.map(emp => ({
-                id: emp.codigo_empleado || emp.nombre,
+        if (!selectedPeriod) {
+            setPayrollRows([]);
+            return;
+        }
+
+        // Si el período ya está confirmado, mostrar el registro guardado (con ajustes)
+        const confirmado = adminPayrollHistory.find(r => r.periodo === selectedPeriod);
+        if (confirmado) {
+            const rows = (confirmado.empleados || []).map((emp, idx) => ({
+                id: `${emp.nombre}-${idx}`,
                 nombre: emp.nombre,
-                cargo: emp.cargo,
-                email: emp.email,
-                metodo_pago: emp.metodo_pago,
-                cuenta_bancaria: emp.cuenta_bancaria,
+                cargo: emp.cargo || '',
+                email: '',
+                metodo_pago: emp.metodo_pago || '',
+                cuenta_bancaria: '',
                 routing_num: emp.routing_num || '',
                 account_num: emp.account_num || '',
                 account_type: emp.account_type || 'checking',
                 payee_name: emp.payee_name || '',
                 id_number: emp.id_number || '',
-                salario_base: emp.salario_quincenal,
-                ajuste: 0,
-                total: emp.salario_quincenal,
-                comentario: '',
-                pagado: false
+                salario_base: parseFloat(emp.salario_base) || 0,
+                ajuste: parseFloat(emp.ajuste) || 0,
+                total: parseFloat(emp.total) || 0,
+                comentario: emp.comentario || '',
+                pagado: true
             }));
             setPayrollRows(rows);
-            // Guardar borrador inicial
-            saveAdminPayrollDraft(rows, selectedPeriod);
-        } else {
-            setPayrollRows([]);
+            return;
         }
-    }, [selectedPeriod, adminEmployees]);
+
+        // Si hay borrador guardado para este período, usarlo
+        if (adminPayrollDraft && adminPayrollDraft.periodo === selectedPeriod && Array.isArray(adminPayrollDraft.rows)) {
+            setPayrollRows(adminPayrollDraft.rows);
+            return;
+        }
+
+        // Si no hay borrador, crear filas desde adminEmployees
+        const activeEmps = adminEmployees.filter(e => e.activo);
+        const rows = activeEmps.map(emp => ({
+            id: emp.codigo_empleado || emp.nombre,
+            nombre: emp.nombre,
+            cargo: emp.cargo,
+            email: emp.email,
+            metodo_pago: emp.metodo_pago,
+            cuenta_bancaria: emp.cuenta_bancaria,
+            routing_num: emp.routing_num || '',
+            account_num: emp.account_num || '',
+            account_type: emp.account_type || 'checking',
+            payee_name: emp.payee_name || '',
+            id_number: emp.id_number || '',
+            salario_base: emp.salario_quincenal,
+            ajuste: 0,
+            total: emp.salario_quincenal,
+            comentario: '',
+            pagado: false
+        }));
+        setPayrollRows(rows);
+        // Guardar borrador inicial
+        saveAdminPayrollDraft(rows, selectedPeriod);
+    }, [selectedPeriod, adminEmployees, adminPayrollHistory]);
 
     // Formatear moneda
     const fmtCurrency = (val) => {
@@ -20331,6 +20358,7 @@ const AdminPayrollView = ({
     };
 
     const updateRow = (id, field, val) => {
+        if (adminPayrollHistory.some(r => r.periodo === selectedPeriod)) return;
         setPayrollRows(prev => {
             const updated = prev.map(r => {
                 if (r.id !== id) return r;
@@ -20345,6 +20373,7 @@ const AdminPayrollView = ({
     };
 
     const removeRow = (id) => {
+        if (adminPayrollHistory.some(r => r.periodo === selectedPeriod)) return;
         setPayrollRows(prev => prev.filter(r => r.id !== id));
     };
 
@@ -20371,6 +20400,16 @@ const AdminPayrollView = ({
         loadDraft();
     }, []);
 
+    // Eliminar borradores obsoletos de períodos ya confirmados
+    useEffect(() => {
+        if (!selectedPeriod) return;
+        const confirmado = adminPayrollHistory.some(r => r.periodo === selectedPeriod);
+        if (confirmado && adminPayrollDraft && adminPayrollDraft.periodo === selectedPeriod) {
+            setAdminPayrollDraft(null);
+            syncToDatabase('delete', { key: 'admin_payroll_draft' }, 'Variables', true, ['key'], true);
+        }
+    }, [selectedPeriod, adminPayrollHistory, adminPayrollDraft, syncToDatabase]);
+
     const showNotif = (type, msg) => {
         setNotif({ open: true, type, msg });
         setTimeout(() => setNotif({ open: false, type: 'success', msg: '' }), 4000);
@@ -20378,6 +20417,15 @@ const AdminPayrollView = ({
 
     const handleConfirmPayroll = async () => {
         if (!selectedPeriod || payrollRows.length === 0) return;
+        if (adminPayrollHistory.some(r => r.periodo === selectedPeriod)) {
+            showNotif('error', 'Este período ya está confirmado. Usa “Desconfirmar” en Historial para editarlo.');
+            return;
+        }
+        const filasConAjusteSinMotivo = payrollRows.filter(r => Math.abs(parseFloat(r.ajuste) || 0) > 0.004 && !String(r.comentario || '').trim());
+        if (filasConAjusteSinMotivo.length > 0) {
+            showNotif('error', `Agrega un motivo en el comentario para: ${filasConAjusteSinMotivo.map(r => r.nombre).join(', ')}.`);
+            return;
+        }
         setIsConfirming(true);
         try {
             const timestamp = new Date().toLocaleString();
@@ -20402,7 +20450,7 @@ const AdminPayrollView = ({
             };
 
             // Guardar en historial local
-            setAdminPayrollHistory(prev => [newRecord, ...prev]);
+            setAdminPayrollHistory(prev => [newRecord, ...prev.filter(r => r.periodo !== newRecord.periodo)]);
 
             // Sincronizar a Sheets
             await syncToDatabase('upsert', {
@@ -20410,7 +20458,7 @@ const AdminPayrollView = ({
                 Fecha_Confirmacion: timestamp,
                 Total_Nomina: newRecord.total_nomina,
                 Empleados_JSON: JSON.stringify(newRecord.empleados)
-            }, 'Admin_Nomina_Historico', true, [], false, 'Confirmó', 'Nómina Admin', selectedPeriod);
+            }, 'Admin_Nomina_Historico', true, ['Periodo'], false, 'Confirmó', 'Nómina Admin', selectedPeriod);
 
             // Eliminar borrador después de confirmar
             setAdminPayrollDraft(null);
@@ -20525,6 +20573,17 @@ const AdminPayrollView = ({
 
     const totalNomina = payrollRows.reduce((acc, r) => acc + (parseFloat(r.total) || 0), 0);
     const isAlreadyConfirmed = adminPayrollHistory.some(record => record.periodo === selectedPeriod);
+
+    const historyOrdered = useMemo(() => {
+        const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+        const rank = (periodo) => {
+            const texto = String(periodo || '');
+            const mes = meses.findIndex(m => texto.startsWith(m));
+            const anio = parseInt(texto.split(' ').pop()) || 0;
+            return (anio * 12) + (mes >= 0 ? mes : -1);
+        };
+        return [...adminPayrollHistory].sort((a, b) => rank(b.periodo) - rank(a.periodo));
+    }, [adminPayrollHistory]);
 
     const handleTdcFileSelect = async (e) => {
         const file = e.target.files?.[0];
@@ -20852,6 +20911,18 @@ const AdminPayrollView = ({
                         </div>
                     </div>
 
+                    {selectedPeriod && isAlreadyConfirmed && (
+                        <div className="mb-6 rounded-2xl border-2 border-amber-200 bg-amber-50 px-5 py-4 flex items-start gap-3">
+                            <Lock size={16} className="text-amber-600 flex-shrink-0 mt-0.5" />
+                            <div>
+                                <p className="text-[10px] font-black uppercase tracking-widest text-amber-700">Período confirmado</p>
+                                <p className="text-[10px] font-bold text-amber-700/80 mt-1">
+                                    Se muestran los montos guardados en el historial, incluyendo los ajustes. Para modificar esta nómina, usa “Desconfirmar” en la pestaña Historial.
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
                     {payrollRows.length === 0 ? (
                         <div className="py-24 text-center bg-white rounded-[2rem] border-2 border-dashed border-gray-100">
                             <CreditCard size={40} className="text-gray-100 mx-auto mb-4" />
@@ -20885,7 +20956,8 @@ const AdminPayrollView = ({
                                                         type="number"
                                                         value={row.ajuste}
                                                         onChange={e => updateRow(row.id, 'ajuste', e.target.value)}
-                                                        className="w-full bg-gray-50 border-2 border-transparent focus:border-[#303a7f]/10 text-[#303a7f] font-black rounded-xl px-3 py-1.5 outline-none text-xs text-right transition-all"
+                                                        disabled={isAlreadyConfirmed}
+                                                        className={`w-full bg-gray-50 border-2 border-transparent focus:border-[#303a7f]/10 text-[#303a7f] font-black rounded-xl px-3 py-1.5 outline-none text-xs text-right transition-all ${isAlreadyConfirmed ? 'opacity-60 cursor-not-allowed' : ''}`}
                                                         step="0.01"
                                                         placeholder="0.00"
                                                     />
@@ -20894,9 +20966,11 @@ const AdminPayrollView = ({
                                                     <span className="text-sm font-black text-[#6bbdb7]">{fmtCurrency(row.total)}</span>
                                                 </div>
                                                 <div className="flex justify-end w-10">
-                                                    <button onClick={() => removeRow(row.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors">
-                                                        <Trash2 size={14} />
-                                                    </button>
+                                                    {!isAlreadyConfirmed && (
+                                                        <button onClick={() => removeRow(row.id)} className="p-2 text-gray-300 hover:text-red-500 transition-colors">
+                                                            <Trash2 size={14} />
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                             <div className="px-6 pb-3 -mt-2">
@@ -20904,7 +20978,8 @@ const AdminPayrollView = ({
                                                     type="text"
                                                     value={row.comentario || ''}
                                                     onChange={e => updateRow(row.id, 'comentario', e.target.value)}
-                                                    className="w-full bg-transparent border border-transparent focus:border-gray-200 text-gray-500 font-medium rounded-lg px-3 py-1 outline-none text-[10px] transition-all italic"
+                                                    disabled={isAlreadyConfirmed}
+                                                    className={`w-full bg-transparent border border-transparent focus:border-gray-200 text-gray-500 font-medium rounded-lg px-3 py-1 outline-none text-[10px] transition-all italic ${isAlreadyConfirmed ? 'opacity-60 cursor-not-allowed' : ''}`}
                                                     placeholder="Comentario interno (opcional)"
                                                 />
                                             </div>
@@ -20914,7 +20989,7 @@ const AdminPayrollView = ({
 
                                 {/* Footer de totales */}
                                 <div className="bg-[#303a7f] px-6 py-4 flex items-center justify-between">
-                                    <span className="text-[10px] font-black text-white/60 uppercase tracking-widest">Total Nómina Mensual</span>
+                                    <span className="text-[10px] font-black text-white/60 uppercase tracking-widest">Total del Período</span>
                                     <span className="text-2xl font-black text-white tracking-tighter">{fmtCurrency(totalNomina)}</span>
                                 </div>
                             </div>
@@ -20945,62 +21020,76 @@ const AdminPayrollView = ({
                         </div>
                     ) : (
                         <div className="space-y-4">
-                            {adminPayrollHistory.map((record, i) => (
-                                <div key={i} className="bg-white rounded-[2rem] border-2 border-gray-50 shadow-sm overflow-hidden hover:shadow-lg transition-all duration-300">
-                                    <div className="px-6 py-4 border-b-2 border-gray-50 flex items-center justify-between bg-gray-50/50">
-                                        <div>
-                                            <p className="text-xs font-black text-[#303a7f] uppercase tracking-tight">{record.periodo}</p>
-                                            <p className="text-[9px] font-bold text-gray-400 mt-0.5">Confirmado: {record.fecha_confirmacion}</p>
-                                        </div>
-                                        <div className="flex items-center gap-3">
-                                            <button
-                                                onClick={() => {
-                                                    const csv = generateAdminNachaCSV(record);
-                                                    if (!csv) { alert('No hay empleados con datos bancarios completos para este período.'); return; }
-                                                    const blob = new Blob([csv], { type: 'text/csv' });
-                                                    const url = URL.createObjectURL(blob);
-                                                    const a = document.createElement('a');
-                                                    a.href = url;
-                                                    a.download = `Admin_ACH_${record.periodo.replace(/\s+/g, '_').replace(/,/g, '')}.csv`;
-                                                    document.body.appendChild(a);
-                                                    a.click();
-                                                    document.body.removeChild(a);
-                                                    URL.revokeObjectURL(url);
-                                                }}
-                                                className="px-6 py-3 bg-[#303a7f] text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-[#252a5e] transition-all active:scale-95 flex items-center gap-2 shadow-lg shadow-blue-900/20"
-                                            >
-                                                <Download size={14} />
-                                                CSV
-                                            </button>
-                                            <button
-                                                onClick={() => { setDesconfirmTarget(record); setIsDesconfirmModalOpen(true); }}
-                                                className="px-6 py-3 bg-red-50 text-red-500 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-red-100 transition-all active:scale-95 flex items-center gap-2"
-                                            >
-                                                <Undo2 size={14} />
-                                                Desconfirmar
-                                            </button>
-                                            <div className="text-right">
-                                                <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Pagado</p>
-                                                <p className="text-xl font-black text-[#6bbdb7]">{fmtCurrency(record.total_nomina)}</p>
+                            {historyOrdered.map((record, i) => {
+                                const ajustesRecord = (record.empleados || []).reduce((acc, emp) => acc + (parseFloat(emp.ajuste) || 0), 0);
+                                return (
+                                    <div key={i} className="bg-white rounded-[2rem] border-2 border-gray-50 shadow-sm overflow-hidden hover:shadow-lg transition-all duration-300">
+                                        <div className="px-6 py-4 border-b-2 border-gray-50 flex items-center justify-between bg-gray-50/50">
+                                            <div>
+                                                <p className="text-xs font-black text-[#303a7f] uppercase tracking-tight">{record.periodo}</p>
+                                                <p className="text-[9px] font-bold text-gray-400 mt-0.5">Confirmado: {record.fecha_confirmacion}</p>
+                                                {Math.abs(ajustesRecord) > 0.004 && (
+                                                    <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full bg-amber-50 text-amber-600 text-[8px] font-black uppercase tracking-widest">
+                                                        <AlertCircle size={9} />
+                                                        Incluye ajustes: {fmtCurrency(ajustesRecord)}
+                                                    </span>
+                                                )}
                                             </div>
-                                        </div>
-                                    </div>
-                                    <div className="px-6 py-3 flex flex-wrap gap-3">
-                                        {(record.empleados || []).map((emp, j) => (
-                                            <div key={j} className="flex items-center gap-2 bg-gray-50 rounded-xl px-3 py-2">
-                                                <div className="w-6 h-6 rounded-lg bg-[#303a7f]/10 flex items-center justify-center text-[#303a7f] font-black text-[9px]">{emp.nombre.charAt(0)}</div>
-                                                <div>
-                                                    <p className="text-[9px] font-black text-[#303a7f] uppercase leading-none">{emp.nombre}</p>
-                                                    <p className="text-[8px] font-bold text-[#6bbdb7]">{fmtCurrency(emp.total)}</p>
-                                                    {emp.comentario && (
-                                                        <p className="text-[7px] font-bold text-gray-400 mt-0.5 italic max-w-[150px] truncate" title={emp.comentario}>{emp.comentario}</p>
-                                                    )}
+                                            <div className="flex items-center gap-3">
+                                                <button
+                                                    onClick={() => {
+                                                        const csv = generateAdminNachaCSV(record);
+                                                        if (!csv) { alert('No hay empleados con datos bancarios completos para este período.'); return; }
+                                                        const blob = new Blob([csv], { type: 'text/csv' });
+                                                        const url = URL.createObjectURL(blob);
+                                                        const a = document.createElement('a');
+                                                        a.href = url;
+                                                        a.download = `Admin_ACH_${record.periodo.replace(/\s+/g, '_').replace(/,/g, '')}.csv`;
+                                                        document.body.appendChild(a);
+                                                        a.click();
+                                                        document.body.removeChild(a);
+                                                        URL.revokeObjectURL(url);
+                                                    }}
+                                                    className="px-6 py-3 bg-[#303a7f] text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-[#252a5e] transition-all active:scale-95 flex items-center gap-2 shadow-lg shadow-blue-900/20"
+                                                >
+                                                    <Download size={14} />
+                                                    CSV
+                                                </button>
+                                                <button
+                                                    onClick={() => { setDesconfirmTarget(record); setIsDesconfirmModalOpen(true); }}
+                                                    className="px-6 py-3 bg-red-50 text-red-500 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-red-100 transition-all active:scale-95 flex items-center gap-2"
+                                                >
+                                                    <Undo2 size={14} />
+                                                    Desconfirmar
+                                                </button>
+                                                <div className="text-right">
+                                                    <p className="text-[9px] font-black text-gray-400 uppercase tracking-widest mb-1">Total Pagado</p>
+                                                    <p className="text-xl font-black text-[#6bbdb7]">{fmtCurrency(record.total_nomina)}</p>
                                                 </div>
                                             </div>
-                                        ))}
+                                        </div>
+                                        <div className="px-6 py-3 flex flex-wrap gap-3">
+                                            {(record.empleados || []).map((emp, j) => (
+                                                <div key={j} className="flex items-center gap-2 bg-gray-50 rounded-xl px-3 py-2 min-w-[160px]">
+                                                    <div className="w-6 h-6 rounded-lg bg-[#303a7f]/10 flex items-center justify-center text-[#303a7f] font-black text-[9px]">{emp.nombre.charAt(0)}</div>
+                                                    <div className="min-w-0">
+                                                        <p className="text-[9px] font-black text-[#303a7f] uppercase leading-none">{emp.nombre}</p>
+                                                        <p className="text-[8px] font-bold text-[#6bbdb7]">{fmtCurrency(emp.total)}</p>
+                                                        {Math.abs(parseFloat(emp.ajuste) || 0) > 0.004 && (
+                                                            <p className="text-[7px] font-bold text-gray-400 mt-0.5">
+                                                                Base {fmtCurrency(emp.salario_base)} + Ajuste {fmtCurrency(emp.ajuste)}
+                                                            </p>
+                                                        )}
+                                                        {emp.comentario && (
+                                                            <p className="text-[7px] font-bold text-gray-400 mt-0.5 italic max-w-[180px] truncate" title={emp.comentario}>{emp.comentario}</p>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
                                     </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>
