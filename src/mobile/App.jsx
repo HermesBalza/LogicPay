@@ -13229,6 +13229,21 @@ const buildPayStubEmployee = (emp, usarFallbackPe = false) => ({
     sueldoFijo: emp.sueldoFijo || 0
 });
 
+const buildAdminPayStubEmployee = (emp, record, adminEmployees) => {
+    const dbEmp = (adminEmployees || []).find(e => String(e.nombre || '').trim().toLowerCase() === String(emp.nombre || '').trim().toLowerCase());
+    const address = [dbEmp?.address_1, dbEmp?.city, dbEmp?.state, dbEmp?.zip].filter(Boolean).join(', ');
+    return {
+        nombre: emp.nombre,
+        codigo: emp.codigo_empleado || dbEmp?.codigo_empleado || '',
+        cargo: emp.cargo || dbEmp?.cargo || 'CEO',
+        address: address || 'N/A',
+        adminTotal: parseFloat(emp.total) || 0,
+        adminPeriodLabel: record?.periodo || '',
+        stubMode: 'monthly',
+        email: dbEmp?.email || emp.email || ''
+    };
+};
+
 // helper: adjunta el ajuste manual de nómina (si existe) al empleado para el recibo de pago
 const empConAjuste = (emp) => {
     const reg = nominaAjustesGlobal.get(emp.id);
@@ -13442,7 +13457,8 @@ const generatePayStubPDF = async (employee, period) => {
             + (parseFloat(employee.csgEarnings) || 0)
             + (parseFloat(employee.adminEarnings) || 0)
             + (parseFloat(employee.sueldoFijo) || 0)
-            + (parseFloat(employee.payAdjustment) || 0);
+            + (parseFloat(employee.payAdjustment) || 0)
+            + (parseFloat(employee.adminTotal) || 0);
 
         const [startStr, endStr] = (period.range || "").split(" - ");
         const parseDate = (s) => {
@@ -13464,17 +13480,21 @@ const generatePayStubPDF = async (employee, period) => {
         const w2Range = startStr ? `(${formatShort(w2Start)} - ${formatShort(w2End)})` : "";
         const today = new Date().toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
 
-        // Filas de ingresos (mismas condiciones visibles de la plantilla original)
+        // Filas de ingresos (misma lógica de la plantilla original)
         const filas = [];
-        if (parseFloat(employee.hoursW1) > 0) filas.push({ desc: `Professional Services - Week 1 ${w1Range}`, total: parseFloat(employee.earningsW1) || 0 });
-        if (parseFloat(employee.hoursW2) > 0) filas.push({ desc: `Professional Services - Week 2 ${w2Range}`, total: parseFloat(employee.earningsW2) || 0 });
-        if (parseFloat(employee.peEarnings) > 0) filas.push({ desc: 'Special / Additional Projects', total: parseFloat(employee.peEarnings) || 0 });
-        if (parseFloat(employee.csgEarnings) > 0) filas.push({ desc: 'CSG Cleaning Services', total: parseFloat(employee.csgEarnings) || 0 });
-        if (parseFloat(employee.adminEarnings) > 0) filas.push({ desc: 'Administrative Services LGM', total: parseFloat(employee.adminEarnings) || 0 });
-        if (parseFloat(employee.sueldoFijo) > 0) filas.push({ desc: employee.esManual ? 'Manual Payment' : 'Biweekly Fixed Salary (Supervisor)', total: parseFloat(employee.sueldoFijo) || 0 });
-        // Ajuste manual de nómina (suma o resta al pago total)
-        const ajustePayStub = parseFloat(employee.payAdjustment) || 0;
-        if (Math.abs(ajustePayStub) > 0.004) filas.push({ desc: employee.ajusteComentario ? `Pay Adjustment - ${employee.ajusteComentario}` : 'Pay Adjustment', total: ajustePayStub });
+        if (employee.stubMode === 'monthly') {
+            filas.push({ desc: `Monthly Payment - ${employee.adminPeriodLabel || period.label || ''}`, total: parseFloat(employee.adminTotal) || 0 });
+        } else {
+            if (parseFloat(employee.hoursW1) > 0) filas.push({ desc: `Professional Services - Week 1 ${w1Range}`, total: parseFloat(employee.earningsW1) || 0 });
+            if (parseFloat(employee.hoursW2) > 0) filas.push({ desc: `Professional Services - Week 2 ${w2Range}`, total: parseFloat(employee.earningsW2) || 0 });
+            if (parseFloat(employee.peEarnings) > 0) filas.push({ desc: 'Special / Additional Projects', total: parseFloat(employee.peEarnings) || 0 });
+            if (parseFloat(employee.csgEarnings) > 0) filas.push({ desc: 'CSG Cleaning Services', total: parseFloat(employee.csgEarnings) || 0 });
+            if (parseFloat(employee.adminEarnings) > 0) filas.push({ desc: 'Administrative Services LGM', total: parseFloat(employee.adminEarnings) || 0 });
+            if (parseFloat(employee.sueldoFijo) > 0) filas.push({ desc: employee.esManual ? 'Manual Payment' : 'Biweekly Fixed Salary (Supervisor)', total: parseFloat(employee.sueldoFijo) || 0 });
+            // Ajuste manual de nómina (suma o resta al pago total)
+            const ajustePayStub = parseFloat(employee.payAdjustment) || 0;
+            if (Math.abs(ajustePayStub) > 0.004) filas.push({ desc: employee.ajusteComentario ? `Pay Adjustment - ${employee.ajusteComentario}` : 'Pay Adjustment', total: ajustePayStub });
+        }
 
         // ─── Dibujo vectorial del documento (A4) ───
         const pdf = new jsPDF('p', 'mm', 'a4');
@@ -19673,6 +19693,252 @@ const AdminEmployeeAddView = ({ employee, onSave, onDelete, onBack }) => {
     );
 };
 
+const AdminPayStubCenter = ({
+    isOpen,
+    onClose,
+    record,
+    recipients = [],
+    sendingProgress = { current: 0, total: 0, status: 'idle', logs: [] },
+    onPreview,
+    onSendIndividual,
+    onSendAll,
+    onSendPreview,
+    previewPdf,
+    onClosePreview
+}) => {
+    if (!isOpen) return null;
+    const faltanCorreos = recipients.some(r => !r.email);
+
+    return (
+        <>
+            <div className="fixed inset-0 z-[500] flex items-center justify-center p-4 backdrop-blur-md bg-[#303a7f]/20 animate-in fade-in duration-300" data-html2canvas-ignore>
+                <div className="bg-white w-full max-w-4xl h-[80vh] rounded-[3rem] shadow-[0_32px_100px_-20px_rgba(48,58,127,0.3)] border-2 border-[#6bbdb7]/10 flex flex-col overflow-hidden animate-in zoom-in-95 duration-500">
+                    {/* Header */}
+                    <div className="p-8 border-b-2 border-gray-50 flex items-center justify-between bg-gradient-to-r from-gray-50/50 to-transparent">
+                        <div className="flex items-center gap-5">
+                            <div className="p-4 bg-[#6bbdb7] text-white rounded-2xl shadow-lg shadow-teal-900/20">
+                                <Send size={24} />
+                            </div>
+                            <div>
+                                <h3 className="text-2xl font-black text-[#303a7f] tracking-tighter uppercase leading-none mb-1">Centro de Notificación</h3>
+                                <p className="text-[#6bbdb7] text-[10px] font-black uppercase tracking-widest opacity-80">
+                                    Gestión de envío de Talonarios de Gerencia — {record?.periodo || ''}
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            onClick={onClose}
+                            className="p-3 hover:bg-red-50 text-gray-400 hover:text-red-500 rounded-2xl transition-all active:scale-90"
+                        >
+                            <X size={24} />
+                        </button>
+                    </div>
+
+                    {/* Content */}
+                    <div className="flex-1 overflow-hidden flex flex-col lg:flex-row bg-[#fcfdfe]">
+                        {/* Lista de Destinatarios */}
+                        <div className="flex-1 overflow-y-auto p-8 custom-scrollbar border-r border-gray-50">
+                            <div className="mb-6 flex items-center justify-between">
+                                <h4 className="text-[11px] font-black text-[#303a7f] uppercase tracking-widest">Destinatarios ({recipients.length})</h4>
+                                <div className="flex gap-2">
+                                    {faltanCorreos ? (
+                                        <div className="flex items-center gap-2 px-3 py-1.5 bg-red-50 text-red-500 rounded-full border border-red-100">
+                                            <div className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                                            <span className="text-[9px] font-black uppercase">Correos pendientes</span>
+                                        </div>
+                                    ) : (
+                                        <div className="flex items-center gap-2 px-3 py-1.5 bg-green-50 text-green-600 rounded-full border border-green-100">
+                                            <div className="w-1.5 h-1.5 rounded-full bg-green-500" />
+                                            <span className="text-[9px] font-black uppercase">Con Email</span>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+
+                            <div className="space-y-3">
+                                {recipients.map(emp => {
+                                    const isSent = emp.isSent;
+                                    return (
+                                        <div key={emp.clave || emp.nombre} className={`p-4 rounded-2xl border-2 transition-all flex items-center justify-between ${isSent ? 'bg-teal-50/30 border-teal-100' : 'bg-white border-gray-50'}`}>
+                                            <div className="flex items-center gap-4">
+                                                <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-sm ${isSent ? 'bg-teal-500 text-white' : 'bg-gray-100 text-[#303a7f]'}`}>
+                                                    {isSent ? <Check size={20} /> : emp.nombre.charAt(0)}
+                                                </div>
+                                                <div>
+                                                    <p className="text-sm font-black text-[#303a7f] uppercase tracking-tight">{emp.nombre}</p>
+                                                    <p className="text-[10px] font-bold text-gray-400 flex items-center gap-1.5">
+                                                        {emp.email ? (
+                                                            <>
+                                                                <Mail size={10} className="text-[#6bbdb7]" />
+                                                                {emp.email}
+                                                            </>
+                                                        ) : (
+                                                            <span className="text-red-400 font-black">SIN CORREO REGISTRADO</span>
+                                                        )}
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center gap-4">
+                                                {isSent ? (
+                                                    <span className="text-[9px] font-black text-teal-600 uppercase tracking-widest bg-teal-100 px-3 py-1.5 rounded-full flex items-center gap-2">
+                                                        <Check size={10} /> Enviado
+                                                    </span>
+                                                ) : (
+                                                    <div className="flex items-center gap-2">
+                                                        <button
+                                                            onClick={() => onPreview(emp)}
+                                                            className="p-2.5 bg-gray-50 text-[#6bbdb7] hover:bg-[#6bbdb7] hover:text-white rounded-xl transition-all active:scale-90 shadow-sm border border-gray-100"
+                                                            title="Ver talonario"
+                                                        >
+                                                            <Eye size={14} />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => onSendIndividual(emp)}
+                                                            disabled={!emp.email || sendingProgress.status === 'sending'}
+                                                            className={`p-2.5 rounded-xl transition-all active:scale-90 flex items-center gap-2 group/btn ${emp.email
+                                                                ? 'bg-gray-50 text-[#303a7f] hover:bg-[#303a7f] hover:text-white border border-gray-100 shadow-sm'
+                                                                : 'bg-gray-50 text-gray-300 cursor-not-allowed opacity-50'}`}
+                                                            title={emp.email ? 'Enviar ahora' : 'No tiene email'}
+                                                        >
+                                                            <Send size={14} className="group-hover/btn:translate-x-0.5 transition-transform" />
+                                                            <span className="text-[8px] font-black uppercase tracking-widest hidden sm:inline">Enviar</span>
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        {/* Panel de Control / Logs */}
+                        <div className="w-full lg:w-96 bg-gray-50/50 p-8 flex flex-col">
+                            <div className="flex-1">
+                                {sendingProgress.status === 'idle' ? (
+                                    <div className="h-full flex flex-col items-center justify-center text-center">
+                                        <div className="w-20 h-20 rounded-3xl bg-white shadow-xl shadow-blue-900/5 flex items-center justify-center text-[#303a7f] mb-6 animate-bounce">
+                                            <Mail size={40} />
+                                        </div>
+                                        <h5 className="text-lg font-black text-[#303a7f] uppercase tracking-tighter mb-2">Listo para enviar</h5>
+                                        <p className="text-xs font-bold text-gray-500 leading-relaxed mb-8 px-4">
+                                            Se generarán archivos PDF individuales y se enviarán por correo a los CEO con correo registrado.
+                                        </p>
+                                        <button
+                                            onClick={onSendAll}
+                                            className="w-full py-5 bg-[#303a7f] text-white rounded-2xl font-black uppercase text-[11px] tracking-[0.2em] shadow-xl shadow-blue-900/20 hover:bg-[#252a5e] transition-all active:scale-95"
+                                        >
+                                            Iniciar Envío Masivo
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="h-full flex flex-col">
+                                        <div className="mb-8">
+                                            <div className="flex items-center justify-between mb-3">
+                                                <span className="text-[10px] font-black text-[#303a7f] uppercase tracking-widest">Progreso de Envío</span>
+                                                <span className="text-[10px] font-black text-[#6bbdb7]">{sendingProgress.current} / {sendingProgress.total}</span>
+                                            </div>
+                                            <div className="h-3 bg-gray-100 rounded-full overflow-hidden border border-gray-200">
+                                                <div
+                                                    className="h-full bg-gradient-to-r from-[#303a7f] to-[#6bbdb7] transition-all duration-500 ease-out"
+                                                    style={{ width: `${sendingProgress.total > 0 ? (sendingProgress.current / sendingProgress.total) * 100 : 0}%` }}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="flex-1 bg-black/90 rounded-2xl p-4 font-mono text-[9px] text-green-400 overflow-y-auto custom-scrollbar shadow-inner border border-white/10">
+                                            <div className="flex items-center gap-2 mb-3 border-b border-white/10 pb-2">
+                                                <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+                                                <span className="uppercase font-black text-white/50 tracking-widest">Terminal LogicPay</span>
+                                            </div>
+                                            {sendingProgress.logs.map((log, idx) => (
+                                                <div key={idx} className="mb-1.5 leading-relaxed">
+                                                    <span className="text-white/20 mr-2">[{new Date().toLocaleTimeString([], { hour12: false })}]</span>
+                                                    {log}
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        {sendingProgress.status === 'finished' && (
+                                            <button
+                                                onClick={onClose}
+                                                className="w-full mt-6 py-4 bg-teal-500 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-lg shadow-teal-900/10 hover:bg-teal-600 transition-all"
+                                            >
+                                                Finalizar
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {/* Vista previa del talonario */}
+            {previewPdf?.isOpen && (
+                <div className="fixed inset-0 z-[600] flex items-center justify-center p-4 backdrop-blur-2xl bg-white/30 animate-in fade-in duration-300">
+                    <div className="bg-white w-full max-w-5xl h-[90vh] rounded-[3rem] shadow-[0_40px_120px_-20px_rgba(48,58,127,0.4)] border border-[#6bbdb7]/20 flex flex-col overflow-hidden animate-in zoom-in-95 duration-500">
+                        <div className="p-6 border-b border-gray-100 flex items-center justify-between bg-gray-50/50">
+                            <div className="flex items-center gap-4">
+                                <div className="p-3 bg-[#303a7f] text-white rounded-xl">
+                                    <FileText size={20} />
+                                </div>
+                                <div>
+                                    <h4 className="text-sm font-black text-[#303a7f] uppercase tracking-tighter">Vista Previa: {previewPdf.name}</h4>
+                                    <p className="text-[10px] font-bold text-[#6bbdb7] uppercase tracking-widest">Verifica los datos antes del envío</p>
+                                </div>
+                            </div>
+                            <button
+                                onClick={onClosePreview}
+                                className="p-3 hover:bg-red-50 text-gray-400 hover:text-red-500 rounded-2xl transition-all"
+                            >
+                                <X size={20} />
+                            </button>
+                        </div>
+                        <div className="flex-1 bg-gray-200 overflow-hidden relative">
+                            <iframe
+                                src={`${previewPdf.url}#toolbar=0`}
+                                className="w-full h-full border-none"
+                                title="PDF Preview"
+                            />
+                        </div>
+                        <div className="p-6 bg-gray-50/50 border-t border-gray-100 flex items-center justify-center gap-4">
+                            <button
+                                onClick={onSendPreview}
+                                disabled={!previewPdf.email || sendingProgress.status === 'sending'}
+                                className="px-8 py-4 bg-[#6bbdb7] text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-xl shadow-teal-900/10 hover:bg-[#5aa8a2] transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2"
+                                title={!previewPdf.email ? 'Sin correo registrado' : 'Enviar talonario por correo'}
+                            >
+                                <Send size={14} /> Enviar por Correo
+                            </button>
+                            <button
+                                onClick={() => {
+                                    const a = document.createElement('a');
+                                    a.href = previewPdf.url;
+                                    a.download = `Talonario_Gerencia_${String(previewPdf.name || '').replace(/\s+/g, '_')}.pdf`;
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    document.body.removeChild(a);
+                                }}
+                                className="px-8 py-4 bg-[#303a7f] text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-xl shadow-blue-900/10 hover:bg-[#252a5e] transition-all flex items-center gap-2"
+                            >
+                                <Download size={14} /> Descargar PDF
+                            </button>
+                            <button
+                                onClick={onClosePreview}
+                                className="px-8 py-4 bg-white text-gray-500 border-2 border-gray-100 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-red-50 hover:text-red-500 hover:border-red-100 transition-all flex items-center gap-2"
+                            >
+                                <X size={14} /> Cerrar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </>
+    );
+};
+
 const AdminPayrollView = ({
     adminEmployees = [],
     adminPayrollHistory = [],
@@ -19686,7 +19952,10 @@ const AdminPayrollView = ({
     onDeleteEmployee,
     adminExpenses = [],
     setAdminExpenses,
-    onRefreshExpenses
+    onRefreshExpenses,
+    currentUser = null,
+    adminPaEmailsSent = {},
+    onAdminEmailSent
 }) => {
     const [activeSection, setActiveSection] = useState('employees'); // 'employees' | 'payroll' | 'history' | 'expenses'
     const [selectedPeriod, setSelectedPeriod] = useState('');
@@ -19705,6 +19974,9 @@ const AdminPayrollView = ({
     const [adminPayrollDraft, setAdminPayrollDraft] = useState(null); // { periodo, rows }
     const [isDesconfirmModalOpen, setIsDesconfirmModalOpen] = useState(false);
     const [desconfirmTarget, setDesconfirmTarget] = useState(null);
+    const [adminPayStubRecord, setAdminPayStubRecord] = useState(null);
+    const [adminSendingProgress, setAdminSendingProgress] = useState({ current: 0, total: 0, status: 'idle', logs: [] });
+    const [adminPreviewPdf, setAdminPreviewPdf] = useState({ isOpen: false, url: '', name: '', email: '', pdfBase64: '', period: '', emp: null });
 
     // Cargar empleados automáticamente al cambiar el período
     useEffect(() => {
@@ -19720,7 +19992,8 @@ const AdminPayrollView = ({
                 id: `${emp.nombre}-${idx}`,
                 nombre: emp.nombre,
                 cargo: emp.cargo || '',
-                email: '',
+                codigo_empleado: emp.codigo_empleado || '',
+                email: emp.email || '',
                 metodo_pago: emp.metodo_pago || '',
                 cuenta_bancaria: '',
                 routing_num: emp.routing_num || '',
@@ -19897,6 +20170,8 @@ const AdminPayrollView = ({
                 empleados: payrollRows.map(r => ({
                     nombre: r.nombre,
                     cargo: r.cargo,
+                    codigo_empleado: r.codigo_empleado || r.id || '',
+                    email: r.email || '',
                     salario_base: r.salario_base,
                     ajuste: r.ajuste,
                     total: r.total,
@@ -20046,6 +20321,139 @@ const AdminPayrollView = ({
         };
         return [...adminPayrollHistory].sort((a, b) => rank(b.periodo) - rank(a.periodo));
     }, [adminPayrollHistory]);
+
+    // ─── Talonarios de Gerencia (CEO) ───────────────────────────────────
+    const puedeEnviarTalonarios = Boolean(currentUser) && currentUser.rol !== 'Asistente';
+
+    const adminPayStubRecipients = useMemo(() => {
+        if (!adminPayStubRecord) return [];
+        return (adminPayStubRecord.empleados || []).map(emp => {
+            const dbEmp = (adminEmployees || []).find(e => String(e.nombre || '').trim().toLowerCase() === String(emp.nombre || '').trim().toLowerCase());
+            const codigo = emp.codigo_empleado || dbEmp?.codigo_empleado || '';
+            const clave = `${String(adminPayStubRecord.periodo || '').replace(/\s+/g, '')}#${codigo || emp.nombre}`;
+            return {
+                ...emp,
+                codigo,
+                email: dbEmp?.email || emp.email || '',
+                isSent: Boolean(adminPaEmailsSent[clave]),
+                clave
+            };
+        });
+    }, [adminPayStubRecord, adminEmployees, adminPaEmailsSent]);
+
+    const abrirCentroTalonarios = (record) => {
+        setAdminPayStubRecord(record);
+        setAdminSendingProgress({ current: 0, total: 0, status: 'idle', logs: [] });
+    };
+
+    const cerrarPreviewTalonario = () => {
+        if (adminPreviewPdf.url) URL.revokeObjectURL(adminPreviewPdf.url);
+        setAdminPreviewPdf({ isOpen: false, url: '', name: '', email: '', pdfBase64: '', period: '', emp: null });
+    };
+
+    const cerrarCentroTalonarios = () => {
+        if (adminSendingProgress.status === 'sending') {
+            if (!window.confirm('Hay un envío en progreso. ¿Deseas cerrar el centro de notificación?')) return;
+        }
+        cerrarPreviewTalonario();
+        setAdminPayStubRecord(null);
+        setAdminSendingProgress({ current: 0, total: 0, status: 'idle', logs: [] });
+    };
+
+    const generarTalonarioAdmin = async (emp) => {
+        if (!adminPayStubRecord) throw new Error('No hay período seleccionado.');
+        const empleadoPdf = buildAdminPayStubEmployee(emp, adminPayStubRecord, adminEmployees);
+        const pdf = await generatePayStubPDF(empleadoPdf, { range: '', label: adminPayStubRecord.periodo });
+        if (!pdf || typeof pdf !== 'string') throw new Error('No se pudo generar el PDF.');
+        return { pdf, empleadoPdf };
+    };
+
+    const previsualizarTalonarioAdmin = async (emp) => {
+        try {
+            const { pdf, empleadoPdf } = await generarTalonarioAdmin(emp);
+            const blob = await (await fetch(`data:application/pdf;base64,${pdf}`)).blob();
+            const url = URL.createObjectURL(blob);
+            setAdminPreviewPdf({
+                isOpen: true,
+                url,
+                name: emp.nombre,
+                email: empleadoPdf.email,
+                pdfBase64: pdf,
+                period: adminPayStubRecord.periodo,
+                emp
+            });
+        } catch (e) {
+            alert(`No se pudo generar la vista previa: ${e.message}`);
+        }
+    };
+
+    const enviarTalonarioAdmin = async (emp) => {
+        if (!adminPayStubRecord) throw new Error('No hay período seleccionado.');
+        const dbEmp = (adminEmployees || []).find(e => String(e.nombre || '').trim().toLowerCase() === String(emp.nombre || '').trim().toLowerCase());
+        const email = dbEmp?.email || emp.email || '';
+        if (!email) throw new Error('Este CEO no tiene un correo electrónico registrado en su ficha.');
+        const codigo = emp.codigo_empleado || dbEmp?.codigo_empleado || '';
+        const clave = `${String(adminPayStubRecord.periodo || '').replace(/\s+/g, '')}#${codigo || emp.nombre}`;
+        const { pdf } = await generarTalonarioAdmin(emp);
+        await sendEmail('payroll', {
+            to: email,
+            subject: `Talonario de Pago - ${adminPayStubRecord.periodo} - Logic Group Management`,
+            body: `Hola ${emp.nombre},\n\nAdjunto encontrarás tu talonario de pago correspondiente a ${adminPayStubRecord.periodo}.\n\nEste es un correo automático, por favor no respondas a este mensaje.\n\nAtentamente,\nLogic Group Management.`,
+            attachments: [{
+                name: `Talonario_Gerencia_${String(emp.nombre).replace(/\s+/g, '_')}_${String(adminPayStubRecord.periodo).replace(/\s+/g, '_')}.pdf`,
+                type: 'application/pdf',
+                base64: pdf
+            }]
+        });
+        fetch('/api/audit-log', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                userId: currentUser?.id,
+                userName: currentUser?.nombre,
+                accion: 'envió el correo de',
+                entidad: 'Talonario de Gerencia',
+                entidadNombre: `${emp.nombre} - ${adminPayStubRecord.periodo}`
+            })
+        }).catch(() => { });
+        if (onAdminEmailSent) onAdminEmailSent(clave);
+    };
+
+    const enviarTalonarioIndividual = async (emp) => {
+        setAdminSendingProgress(prev => ({
+            current: prev.current,
+            total: prev.total || 1,
+            status: 'sending',
+            logs: [`Iniciando envío individual para ${emp.nombre}...`, ...prev.logs]
+        }));
+        try {
+            await enviarTalonarioAdmin(emp);
+            setAdminSendingProgress(prev => ({ ...prev, status: 'finished', logs: [`✅ Talonario enviado con éxito a ${emp.nombre}`, ...prev.logs] }));
+        } catch (e) {
+            setAdminSendingProgress(prev => ({ ...prev, status: 'finished', logs: [`❌ Error en envío individual (${emp.nombre}): ${e.message}`, ...prev.logs] }));
+        }
+    };
+
+    const enviarTalonariosMasivo = async () => {
+        const destinatarios = adminPayStubRecipients.filter(r => r.email);
+        if (destinatarios.length === 0) {
+            alert('No hay CEO con correo electrónico registrado para este período.');
+            return;
+        }
+        setAdminSendingProgress({ current: 0, total: destinatarios.length, status: 'sending', logs: [] });
+        for (let i = 0; i < destinatarios.length; i++) {
+            const emp = destinatarios[i];
+            setAdminSendingProgress(prev => ({ ...prev, current: i + 1, logs: [`Generando talonario para ${emp.nombre}...`, ...prev.logs] }));
+            try {
+                await enviarTalonarioAdmin(emp);
+                setAdminSendingProgress(prev => ({ ...prev, logs: [`✅ Enviado con éxito a ${emp.email}`, ...prev.logs] }));
+            } catch (e) {
+                setAdminSendingProgress(prev => ({ ...prev, logs: [`❌ Error enviando a ${emp.nombre}: ${e.message}`, ...prev.logs] }));
+            }
+            await new Promise(r => setTimeout(r, 500));
+        }
+        setAdminSendingProgress(prev => ({ ...prev, status: 'finished', logs: ['✨ Proceso de envío finalizado.', ...prev.logs] }));
+    };
 
     const handleTdcFileSelect = async (e) => {
         const file = e.target.files?.[0];
@@ -20498,6 +20906,15 @@ const AdminPayrollView = ({
                                                 )}
                                             </div>
                                             <div className="flex items-center gap-3">
+                                                {puedeEnviarTalonarios && (
+                                                    <button
+                                                        onClick={() => abrirCentroTalonarios(record)}
+                                                        className="px-6 py-3 bg-[#6bbdb7] text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-[#59aba5] transition-all active:scale-95 flex items-center gap-2 shadow-lg shadow-teal-900/10"
+                                                    >
+                                                        <FileText size={14} />
+                                                        Talonarios
+                                                    </button>
+                                                )}
                                                 <button
                                                     onClick={() => {
                                                         const csv = generateAdminNachaCSV(record);
@@ -20601,6 +21018,24 @@ const AdminPayrollView = ({
                     </div>
                 </div>
             )}
+
+            <AdminPayStubCenter
+                isOpen={Boolean(adminPayStubRecord)}
+                onClose={cerrarCentroTalonarios}
+                record={adminPayStubRecord}
+                recipients={adminPayStubRecipients}
+                sendingProgress={adminSendingProgress}
+                onPreview={previsualizarTalonarioAdmin}
+                onSendIndividual={enviarTalonarioIndividual}
+                onSendAll={enviarTalonariosMasivo}
+                onSendPreview={() => {
+                    if (!adminPreviewPdf.emp) return;
+                    enviarTalonarioIndividual(adminPreviewPdf.emp);
+                    cerrarPreviewTalonario();
+                }}
+                previewPdf={adminPreviewPdf}
+                onClosePreview={cerrarPreviewTalonario}
+            />
 
             {/* ── NOTIFICACIÓN ── */}
             {notif.open && (
@@ -22763,12 +23198,19 @@ function App() {
     const [peEmailsSent, setPeEmailsSent] = useState({});
     const [vwhRecordId, setVwhRecordId] = useState(null);
     const [paEmailsSent, setPaEmailsSent] = useState({}); // FASE 10: Persistencia Recibos Enviados
+    const [adminPaEmailsSent, setAdminPaEmailsSent] = useState({}); // Persistencia Talonarios de Gerencia (CEO)
 
     // ─── Estados Módulo LGM (Nómina Administrativa) ──────────────────────────
     const [adminEmployees, setAdminEmployees] = useState([]);
     const [adminPayrollHistory, setAdminPayrollHistory] = useState([]);
     const [adminPayrollSearchTerm, setAdminPayrollSearchTerm] = useState('');
     const [adminExpenses, setAdminExpenses] = useState([]);
+
+    useEffect(() => {
+        if (Object.keys(adminPaEmailsSent).length > 0) {
+            syncVariableToDatabase('admin_pa_emails_sent', adminPaEmailsSent);
+        }
+    }, [adminPaEmailsSent]);
 
     // ─── Estados Módulo CSG ───────────────────────────────────────────────────
     const [csgServicesData, setCsgServicesData] = useState([]);
@@ -26806,6 +27248,7 @@ function App() {
                     if (key === 'vwh_emails_sent' && val) try { setVwhEmailsSent(JSON.parse(val)); } catch (e) { }
                     if (key === 'pe_emails_sent' && val) try { setPeEmailsSent(JSON.parse(val)); } catch (e) { }
                     if (key === 'pa_emails_sent' && val) try { setPaEmailsSent(JSON.parse(val)); } catch (e) { }
+                    if (key === 'admin_pa_emails_sent' && val) try { setAdminPaEmailsSent(JSON.parse(val)); } catch (e) { }
                     if (key === 'special_projects_data' && val) try {
                         const parsed = JSON.parse(val);
                         setSpecialProjectsData(Array.isArray(parsed) ? parsed : []);
@@ -29855,6 +30298,11 @@ function App() {
                             adminExpenses={adminExpenses}
                             setAdminExpenses={setAdminExpenses}
                             onRefreshExpenses={fetchAdminExpenses}
+                            currentUser={user}
+                            adminPaEmailsSent={adminPaEmailsSent}
+                            onAdminEmailSent={(key) => {
+                                setAdminPaEmailsSent(prev => ({ ...prev, [key]: true }));
+                            }}
                         />
                     )}
 
